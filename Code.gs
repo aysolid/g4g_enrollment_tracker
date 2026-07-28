@@ -48,6 +48,7 @@ const SCREENING_MANUAL_FIELDS = [
 ];
 const SCREENING_REVIEW_HEADERS = [
   'EnrollmentID', 'PrescreeningID', 'ResponseID', 'Submitted At', 'Child Full Name',
+  'Child Age', 'Child Gender', 'Child Grade',
   'Parent/Caretaker Name', 'Parent Email', 'Parent Phone', 'Cohort ID', 'Cohort Name',
   'Site', 'Program Term', 'Neurodivergent Response', 'Conditions/Diagnoses',
   'Diagnostic/Support Details', 'Physical Disability Supports', 'System Eligibility Suggestion',
@@ -62,6 +63,7 @@ const MATCH_REVIEW_SHEET = 'Match_Review';
 const UNMATCHED_CONSENT_SHEET = 'Unmatched_Consent';
 const COHORTS_SHEET = 'Cohorts';
 const COHORT_FIELDS = ['Cohort ID', 'Cohort Name', 'Site', 'Program Term'];
+const CHILD_DEMOGRAPHIC_FIELDS = ['Child Age', 'Child Gender', 'Child Grade'];
 const COHORT_HEADERS = ['Cohort ID', 'Cohort Name', 'Site', 'Program Term', 'Status', 'Prescreening Webhook URL', 'Notes', 'Last Seen'];
 const MASTER_MATCH_FIELDS = [
   'Match Status', 'Match Confidence Score', 'Match Reasons', 'Needs Match Review',
@@ -378,6 +380,7 @@ function buildAppDashboardData_(shouldRefresh) {
   const eligibleParticipants = readObjectsOrEmpty_(ss, SHEETS.ELIGIBLE);
   const ineligibleParticipants = readObjectsOrEmpty_(ss, SHEETS.INELIGIBLE);
   const consentNotSubmitted = buildConsentNotSubmittedParticipants_(professor.participants);
+  const consentSubmissions = enrichConsentDemographics_(consents, master, professor.participants);
   const payload = {
     generatedAt: new Date().toISOString(),
     spreadsheetName: ss.getName(),
@@ -393,15 +396,15 @@ function buildAppDashboardData_(shouldRefresh) {
     matchReview,
     unmatchedConsents,
     prescreens,
-    consents,
+    consents: consentSubmissions,
     consentNotSubmitted,
     master,
-    cohorts: buildCohortSummaries_(ss, professor.participants, prescreens, consents),
+    cohorts: buildCohortSummaries_(ss, professor.participants, prescreens, consentSubmissions),
     rawCounts: {
       prescreening: readRawRows_(ss.getSheetByName(SHEETS.PRESCREEN_RAW)).length,
       consent: readRawRows_(ss.getSheetByName(SHEETS.CONSENT_RAW)).length
     },
-    activity: buildActivityFeed_(prescreens, consents, followups, matchReview, unmatchedConsents, screening),
+    activity: buildActivityFeed_(prescreens, consentSubmissions, followups, matchReview, unmatchedConsents, screening),
     reports: buildReportData_(professor.participants, followups, matchReview, unmatchedConsents, ready, screening, eligibleParticipants, ineligibleParticipants),
     setup: getSheetSetupStatus_(),
     urls: {
@@ -436,6 +439,32 @@ function buildConsentNotSubmittedParticipants_(participants) {
     const eligibilityDecision = String(participant.humanEligibilityDecision || '').trim();
     const consentStatus = String(participant.consentStatus || '').trim();
     return eligibilityDecision === 'Approved Eligible' && !isSubmittedConsentStatus_(consentStatus);
+  });
+}
+
+/**
+ * Consent forms are shared across cohorts and do not always ask for every child
+ * demographic. Once a consent is matched, enrich its dashboard/export record
+ * from the corresponding prescreening participant while preserving the consent
+ * response as the source of truth for consent-specific fields.
+ */
+function enrichConsentDemographics_(consents, master, participants) {
+  const participantByEnrollment = new Map((participants || []).map(participant => [
+    String(participant.enrollmentId || ''), participant
+  ]));
+  const participantByConsentResponse = new Map();
+  (master || []).forEach(record => {
+    const responseId = String(record['Consent ResponseID'] || '').trim();
+    const participant = participantByEnrollment.get(String(record['EnrollmentID'] || ''));
+    if (responseId && participant) participantByConsentResponse.set(responseId, participant);
+  });
+  return (consents || []).map(consent => {
+    const participant = participantByConsentResponse.get(String(consent['ResponseID'] || '').trim()) || {};
+    return Object.assign({}, consent, {
+      'Child Age': consent['Child Age'] || participant.childAge || '',
+      'Child Gender': consent['Child Gender'] || participant.childGender || '',
+      'Child Grade': consent['Child Grade'] || consent['Grade'] || participant.childGrade || ''
+    });
   });
 }
 
@@ -566,6 +595,9 @@ function participantFromScreening_(row, masterRow) {
   return {
     enrollmentId: row['EnrollmentID'] || masterRow['EnrollmentID'] || '',
     childName: row['Child Full Name'] || masterRow['Child Full Name'] || '',
+    childAge: row['Child Age'] || masterRow['Child Age'] || '',
+    childGender: row['Child Gender'] || masterRow['Child Gender'] || '',
+    childGrade: row['Child Grade'] || masterRow['Child Grade'] || '',
     parentName: row['Parent/Caretaker Name'] || masterRow['Parent/Caretaker Name'] || '',
     parentEmail: row['Parent Email'] || masterRow['Parent Email'] || '',
     parentPhone: row['Parent Phone'] || masterRow['Parent Phone'] || '',
@@ -616,6 +648,9 @@ function screeningLikeFromPrescreen_(prescreen) {
     'ResponseID': prescreen['ResponseID'] || '',
     'Submitted At': prescreen['Submitted At'] || '',
     'Child Full Name': prescreen['Child Full Name'] || '',
+    'Child Age': prescreen['Child Age'] || '',
+    'Child Gender': prescreen['Child Gender'] || '',
+    'Child Grade': prescreen['Child Grade'] || '',
     'Parent/Caretaker Name': prescreen['Parent/Caretaker Name'] || '',
     'Parent Email': prescreen['Parent Email'] || '',
     'Parent Phone': prescreen['Parent Phone'] || '',
@@ -866,6 +901,9 @@ function buildScreeningReview_(prescreens, manualByEnrollment, legacyByEnrollmen
       'ResponseID': p['ResponseID'] || '',
       'Submitted At': p['Submitted At'] || '',
       'Child Full Name': manual['Child Full Name'] || p['Child Full Name'] || '',
+      'Child Age': p['Child Age'] || '',
+      'Child Gender': p['Child Gender'] || '',
+      'Child Grade': p['Child Grade'] || '',
       'Parent/Caretaker Name': manual['Parent/Caretaker Name'] || p['Parent/Caretaker Name'] || '',
       'Parent Email': manual['Parent Email'] || p['Parent Email'] || '',
       'Parent Phone': manual['Parent Phone'] || p['Parent Phone'] || '',
@@ -1102,6 +1140,9 @@ function buildMasterEnrollment_(eligibleRows, consents, config, manualMatchByEnr
     return {
       'EnrollmentID': enrollmentId,
       'Child Full Name': p['Child Full Name'],
+      'Child Age': p['Child Age'] || '',
+      'Child Gender': p['Child Gender'] || '',
+      'Child Grade': p['Child Grade'] || '',
       'Parent/Caretaker Name': p['Parent/Caretaker Name'],
       'Parent Email': p['Parent Email'] || (consent && consent['Parent Email']) || '',
       'Parent Phone': p['Parent Phone'] || (consent && consent['Parent Phone']) || '',
@@ -1194,6 +1235,9 @@ function buildFollowupQueue_(master, prescreens, manualFollowup, config) {
     return {
       'EnrollmentID': m['EnrollmentID'],
       'Child Full Name': m['Child Full Name'],
+      'Child Age': p['Child Age'] || m['Child Age'] || '',
+      'Child Gender': p['Child Gender'] || m['Child Gender'] || '',
+      'Child Grade': p['Child Grade'] || m['Child Grade'] || '',
       'Parent/Caretaker Name': m['Parent/Caretaker Name'],
       'Parent Email': m['Parent Email'],
       'Parent Phone': m['Parent Phone'],
@@ -1232,6 +1276,9 @@ function buildReadyForDarts_(master, prescreens, consents) {
     return {
       'EnrollmentID': m['EnrollmentID'],
       'Child Full Name': m['Child Full Name'],
+      'Child Age': p['Child Age'] || m['Child Age'] || '',
+      'Child Gender': p['Child Gender'] || m['Child Gender'] || '',
+      'Child Grade': p['Child Grade'] || m['Child Grade'] || c['Grade'] || '',
       'Parent Name': m['Parent/Caretaker Name'],
       'Parent Email': m['Parent Email'],
       'Parent Phone': m['Parent Phone'],
@@ -1239,7 +1286,7 @@ function buildReadyForDarts_(master, prescreens, consents) {
       'Cohort Name': m['Cohort Name'],
       'Site': m['Site'],
       'Program Term': m['Program Term'],
-      'Grade': p['Child Grade'] || c['Grade'],
+      'Grade': p['Child Grade'] || m['Child Grade'] || c['Grade'],
       'Neurodivergent Response': m['Neurodivergent Response'],
       'Conditions/Diagnoses': p['Conditions/Diagnoses'],
       'Consent Status': m['Consent Status'],
@@ -1258,6 +1305,9 @@ function runPhaseOneSelfTest() {
     'Response Status': 'Completed',
     'Timestamp (mm/dd/yyyy)': new Date(),
     'Childs Name (First Last)': 'Sample Child',
+    'Childs Age': '12',
+    'Childs Gender': 'Female',
+    'Childs Grade Level': '6th Grade',
     'Does your child identify as neurodivergent or have a diagnosed disability developmental condition or learning difference?': 'Yes',
     'Autism': 'Autism',
     'Please provide as much detail as youre willing to share regarding diagnostic information current support services and needs accommodation requests and other relevant information.': 'Needs sensory supports.',
@@ -1326,6 +1376,8 @@ function ensureRawCohortHeaders_(ss) {
 function ensureCoreOutputHeaders_(ss) {
   [SHEETS.PRESCREEN_CLEAN, SHEETS.CONSENT_CLEAN, SHEETS.SCREENING_REVIEW, SHEETS.ELIGIBLE, SHEETS.INELIGIBLE, SHEETS.MASTER, SHEETS.FOLLOWUP, SHEETS.READY, MATCH_REVIEW_SHEET, UNMATCHED_CONSENT_SHEET]
     .forEach(name => appendMissingHeaders_(ss.getSheetByName(name), COHORT_FIELDS));
+  [SHEETS.SCREENING_REVIEW, SHEETS.ELIGIBLE, SHEETS.INELIGIBLE, SHEETS.MASTER, SHEETS.FOLLOWUP, SHEETS.READY]
+    .forEach(name => appendMissingHeaders_(ss.getSheetByName(name), CHILD_DEMOGRAPHIC_FIELDS));
 }
 
 function getRequestedCohort_(e, payload) {
